@@ -1,5 +1,2 @@
-dist
-build
 .idea
 .venv
-main.spec

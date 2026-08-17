@@ -1,93 +1,136 @@
 """
 Created by MattFor on 15/05/2025
 
-Copyright © 2025 by MattFor.
+Copyright © 2026 by MattFor.
 
 This software is provided under a **Proprietary License**.
 Please refer to the `LICENSE` file in this repository for the full terms.
 """
 
 import os
+import sys
 import json
-import winreg
 import ctypes
 import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
+if sys.platform != "win32":
+	raise SystemExit(
+		"PATH Editor only runs on Windows.\n"
+		"It edits the Windows registry (the HKCU and HKLM \"Environment\" keys), which does not exist on this platform."
+	)
+
+import winreg
+from ctypes import wintypes
+
+PATH_SCOPES = {
+	"user": (winreg.HKEY_CURRENT_USER, "Environment"),
+	"system": (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+}
+
 
 def is_admin():
 	"""Checks if the program is running with administrator privileges"""
 	try:
-		return ctypes.windll.shell32.IsUserAnAdmin()
-	except:
+		return bool(ctypes.windll.shell32.IsUserAnAdmin())
+	except (AttributeError, OSError):
 		return False
 
 
-def get_user_path():
-	"""Gets the value of the user PATH variable"""
-	key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ)
+def enable_dpi_awareness():
+	"""Stops Windows from bitmap stretching the window on high DPI displays"""
 	try:
-		value, _ = winreg.QueryValueEx(key, "Path")
-		return value
-	except:
-		return ""
-	finally:
-		winreg.CloseKey(key)
+		ctypes.windll.shcore.SetProcessDpiAwareness(1)
+	except (AttributeError, OSError):
+		# shcore.dll only exists from Windows 8.1 onwards
+		try:
+			ctypes.windll.user32.SetProcessDPIAware()
+		except (AttributeError, OSError):
+			pass
 
 
-def get_system_path():
-	"""Gets the value of the system PATH variable"""
-	key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", 0, winreg.KEY_READ)
-	try:
-		value, _ = winreg.QueryValueEx(key, "Path")
-		return value
-	except:
-		return ""
-	finally:
-		winreg.CloseKey(key)
+def get_path(scope):
+	"""Gets the raw value of the PATH variable for the given scope ("user" or "system")"""
+	hive, subkey = PATH_SCOPES[scope]
+
+	with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as key:
+		try:
+			value, _ = winreg.QueryValueEx(key, "Path")
+			return value
+		except FileNotFoundError:
+			return ""
 
 
-def set_system_path(path_value):
-	"""Sets the value of the system PATH variable"""
-	key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", 0, winreg.KEY_WRITE | winreg.KEY_READ)
-	winreg.SetValueEx(key, "Path", 0, winreg.REG_EXPAND_SZ, path_value)
-	winreg.CloseKey(key)
+def set_path(scope, path_value):
+	"""Sets the value of the PATH variable for the given scope, bypassing the 2047 character limit of the Windows GUI"""
+	hive, subkey = PATH_SCOPES[scope]
 
-
-def set_user_path(path_value):
-	"""Sets the value of the user PATH variable"""
-	key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_WRITE | winreg.KEY_READ)
-	winreg.SetValueEx(key, "Path", 0, winreg.REG_EXPAND_SZ, path_value)
-	winreg.CloseKey(key)
+	with winreg.OpenKey(hive, subkey, 0, winreg.KEY_WRITE | winreg.KEY_READ) as key:
+		winreg.SetValueEx(key, "Path", 0, winreg.REG_EXPAND_SZ, path_value)
 
 
 def broadcast_environment_change():
-	"""Notifies the system about environment variable changes"""
+	"""Notifies the system about environment variable changes, returns True if the broadcast succeeded"""
 	# Constants for sending WM_SETTINGCHANGE
 	HWND_BROADCAST = 0xFFFF
 	WM_SETTINGCHANGE = 0x001A
 	SMTO_ABORTIFHUNG = 0x0002
 
 	try:
-		ctypes.windll.user32.SendMessageTimeoutW(
-			HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-			ctypes.create_unicode_buffer("Environment"),
-			SMTO_ABORTIFHUNG, 5000, ctypes.byref(ctypes.c_ulong())
+		send_message_timeout = ctypes.windll.user32.SendMessageTimeoutW
+
+		# Without argtypes, ctypes would pass the window handle as a 32 bit int
+		send_message_timeout.argtypes = (
+			wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPCWSTR,
+			wintypes.UINT, wintypes.UINT, ctypes.POINTER(wintypes.DWORD)
 		)
-	except:
-		pass
+		send_message_timeout.restype = wintypes.LPARAM
+
+		result = wintypes.DWORD()
+		return bool(send_message_timeout(
+			HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment",
+			SMTO_ABORTIFHUNG, 5000, ctypes.byref(result)
+		))
+	except (AttributeError, OSError):
+		return False
+
+
+def normalize_entry(entry):
+	"""Cleans up a single PATH entry for display and storage"""
+	# Directory dialogues hand back forward slashes, registry wants backslashes
+	return entry.strip().replace('/', '\\')
+
+
+def canonical_entry(entry):
+	"""Builds a comparison key for a PATH entry, since Windows paths are case-insensitive"""
+	return normalize_entry(entry).rstrip('\\').casefold()
+
+
+def describe_invalid_entry(entry):
+	"""Returns a message explaining why a PATH entry is invalid, or None if it is valid"""
+	if not entry:
+		return "The path cannot be empty."
+
+	if ';' in entry:
+		return "A PATH entry cannot contain a semicolon, because that is the character separating entries."
+
+	if any(character in entry for character in ('\x00', '\r', '\n')):
+		return "A PATH entry cannot contain line breaks or null characters."
+
+	return None
 
 
 class PathEditor:
 	def __init__(self, root):
 		self.root = root
-		root.title("PATH Editor")
+		root.title(f"PATH Editor{' (Administrator)' if is_admin() else ''}")
 		root.geometry("700x500")
 		root.minsize(600, 400)
+		root.protocol("WM_DELETE_WINDOW", self.close)
 
-		if not is_admin():
-			messagebox.showerror("Error", "The program is running without administrator privileges. Some changes may not be saved.")
+		# Tracks whether the list differs from what is stored in the registry
+		self.dirty = False
 
 		selector_frame = ttk.Frame(root, padding="10")
 		selector_frame.pack(fill=tk.X)
@@ -95,8 +138,11 @@ class PathEditor:
 		ttk.Label(selector_frame, text="Select PATH variable type:").pack(side=tk.LEFT, padx=(0, 10))
 
 		self.var_type = tk.StringVar(value="user")
-		ttk.Radiobutton(selector_frame, text="User", variable=self.var_type, value="user", command=self.load_path).pack(side=tk.LEFT, padx=(0, 10))
-		ttk.Radiobutton(selector_frame, text="System", variable=self.var_type, value="system", command=self.load_path).pack(side=tk.LEFT)
+		# The scope that is currently loaded, kept so a cancelled switch can be undone
+		self.loaded_type = "user"
+
+		ttk.Radiobutton(selector_frame, text="User", variable=self.var_type, value="user", command=self.change_type).pack(side=tk.LEFT, padx=(0, 10))
+		ttk.Radiobutton(selector_frame, text="System", variable=self.var_type, value="system", command=self.change_type).pack(side=tk.LEFT)
 
 		main_frame = ttk.Frame(root, padding="10")
 		main_frame.pack(fill=tk.BOTH, expand=True)
@@ -110,8 +156,10 @@ class PathEditor:
 		scrollbar = ttk.Scrollbar(list_frame)
 		scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
-		self.path_listbox = tk.Listbox(list_frame, selectmode=tk.SINGLE, font=("Consolas", 10))
+		# exportselection=False keeps the highlighted row selected when an entry field takes focus
+		self.path_listbox = tk.Listbox(list_frame, selectmode=tk.SINGLE, font=("Consolas", 10), exportselection=False)
 		self.path_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+		self.path_listbox.bind("<Double-Button-1>", lambda event: self.edit_path())
 
 		self.path_listbox.config(yscrollcommand=scrollbar.set)
 		scrollbar.config(command=self.path_listbox.yview)
@@ -135,117 +183,225 @@ class PathEditor:
 		bottom_frame.pack(fill=tk.X)
 
 		ttk.Button(bottom_frame, text="Save", command=self.save_path).pack(side=tk.RIGHT, padx=(5, 0))
-		ttk.Button(bottom_frame, text="Cancel", command=root.destroy).pack(side=tk.RIGHT)
+		ttk.Button(bottom_frame, text="Cancel", command=self.close).pack(side=tk.RIGHT)
 
 		self.load_path()
 
-	def load_path(self):
-		"""Loads the current value of the PATH variable"""
+	def get_entries(self):
+		"""Returns every entry currently shown in the list"""
+		return [self.path_listbox.get(index) for index in range(self.path_listbox.size())]
+
+	def set_entries(self, entries):
+		"""Replaces the contents of the list"""
 		self.path_listbox.delete(0, tk.END)
 
+		for entry in entries:
+			self.path_listbox.insert(tk.END, entry)
+
+	def find_duplicate(self, entry, ignore_index=None):
+		"""Returns the index of an existing entry equivalent to the given one, or None"""
+		key = canonical_entry(entry)
+
+		for index, existing in enumerate(self.get_entries()):
+			if index != ignore_index and canonical_entry(existing) == key:
+				return index
+
+		return None
+
+	def select_index(self, index):
+		"""Selects and scrolls to a row in the list"""
+		if not 0 <= index < self.path_listbox.size():
+			return
+
+		self.path_listbox.selection_clear(0, tk.END)
+		self.path_listbox.selection_set(index)
+		self.path_listbox.activate(index)
+		self.path_listbox.see(index)
+
+	def get_selected_index(self, action):
+		"""Returns the selected row index, or None after telling the user to select one"""
+		selected = self.path_listbox.curselection()
+
+		if not selected:
+			messagebox.showinfo("Information", f"Select a path to {action}")
+			return None
+
+		return selected[0]
+
+	def warn_if_not_admin(self):
+		"""Warns that the system PATH cannot be written without elevation, returns True if the caller should continue"""
+		if is_admin():
+			return True
+
+		return messagebox.askyesno(
+			"Administrator Privileges Required",
+			"The program is running without administrator privileges, so changes to the system PATH cannot be saved.\n\n"
+			"Continue anyway?"
+		)
+
+	def confirm_discard(self, question):
+		"""Asks the user before throwing away unsaved changes, returns True if it is fine to continue"""
+		if not self.dirty:
+			return True
+
+		return messagebox.askyesno("Unsaved Changes", f"There are unsaved changes to the PATH variable.\n\n{question}")
+
+	def change_type(self):
+		"""Switches between the user and system PATH variable"""
+		new_type = self.var_type.get()
+
+		if new_type == self.loaded_type:
+			return
+
+		if not self.confirm_discard("Discard them and load the other PATH variable?"):
+			self.var_type.set(self.loaded_type)
+			return
+
+		self.load_path()
+
+		if new_type == "system":
+			self.warn_if_not_admin()
+
+	def load_path(self):
+		"""Loads the current value of the PATH variable"""
+		scope = self.var_type.get()
+
+		self.loaded_type = scope
+		self.dirty = False
+
 		try:
-			if self.var_type.get() == "user":
-				path_value = get_user_path()
-			else:
-				path_value = get_system_path()
+			path_value = get_path(scope)
+		except OSError as error:
+			self.set_entries([])
+			messagebox.showerror("Error", f"Failed to load PATH variable: {error}")
+			return
 
-			# Split the PATH string into individual paths
-			path_entries = [p for p in path_value.split(';') if p]
+		# Split the PATH string into individual paths, dropping the empty pieces
+		self.set_entries([entry for entry in (normalize_entry(part) for part in path_value.split(';')) if entry])
 
-			# Add paths to the listbox
-			for path in path_entries:
-				self.path_listbox.insert(tk.END, path)
+	def prompt_for_path(self, title, initial=""):
+		"""Shows a modal dialogue for typing or browsing to a PATH entry, returns the entry or None"""
+		dialog = tk.Toplevel(self.root)
+		dialog.title(title)
+		dialog.transient(self.root)
+		dialog.resizable(True, False)
 
-		except Exception as e:
-			messagebox.showerror("Error", f"Failed to load PATH variable: {str(e)}")
+		chosen = {"value": None}
+
+		body = ttk.Frame(dialog, padding="10")
+		body.pack(fill=tk.BOTH, expand=True)
+		body.columnconfigure(1, weight=1)
+
+		ttk.Label(body, text="Path:").grid(row=0, column=0, sticky=tk.W, padx=(0, 5))
+
+		path_var = tk.StringVar(value=initial)
+		path_entry = ttk.Entry(body, width=60, textvariable=path_var)
+		path_entry.grid(row=0, column=1, sticky=tk.EW)
+
+		def browse_path():
+			directory = filedialog.askdirectory(title="Select Directory", parent=dialog)
+			if directory:
+				path_var.set(normalize_entry(directory))
+
+		ttk.Button(body, text="Browse...", command=browse_path).grid(row=0, column=2, padx=(5, 0))
+
+		ttk.Label(
+			body,
+			text="Variable references such as %JAVA_HOME%\\bin are kept as written.",
+			foreground="grey"
+		).grid(row=1, column=0, columnspan=3, sticky=tk.W, pady=(5, 0))
+
+		button_frame = ttk.Frame(body)
+		button_frame.grid(row=2, column=0, columnspan=3, sticky=tk.E, pady=(10, 0))
+
+		def confirm(event=None):
+			value = normalize_entry(path_var.get())
+			problem = describe_invalid_entry(value)
+
+			if problem:
+				messagebox.showerror("Invalid Path", problem, parent=dialog)
+				return
+
+			chosen["value"] = value
+			dialog.destroy()
+
+		ttk.Button(button_frame, text="OK", command=confirm).pack(side=tk.RIGHT, padx=(5, 0))
+		ttk.Button(button_frame, text="Cancel", command=dialog.destroy).pack(side=tk.RIGHT)
+
+		dialog.bind("<Return>", confirm)
+		dialog.bind("<Escape>", lambda event: dialog.destroy())
+
+		path_entry.focus_set()
+		path_entry.selection_range(0, tk.END)
+
+		dialog.update_idletasks()
+		x = self.root.winfo_rootx() + (self.root.winfo_width() - dialog.winfo_reqwidth()) // 2
+		y = self.root.winfo_rooty() + (self.root.winfo_height() - dialog.winfo_reqheight()) // 3
+		dialog.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+
+		dialog.grab_set()
+		self.root.wait_window(dialog)
+
+		return chosen["value"]
 
 	def add_path(self):
 		"""Adds a new path to the PATH variable"""
-		# Open the directory selection dialogue
-		new_path = filedialog.askdirectory(title="Select directory to add to PATH")
+		new_path = self.prompt_for_path("Add Path")
 
-		if new_path:
-			new_path = new_path.replace('/', '\\')
+		if not new_path:
+			return
 
-			# Checks if the path already exists
-			path_exists = False
-			for i in range(self.path_listbox.size()):
-				if self.path_listbox.get(i) == new_path:
-					path_exists = True
-					break
+		if self.find_duplicate(new_path) is not None:
+			messagebox.showinfo("Information", "The specified path is already added to the PATH variable")
+			return
 
-			if path_exists:
-				messagebox.showinfo("Information", "The specified path is already added to the PATH variable")
-			else:
-				self.path_listbox.insert(tk.END, new_path)
+		self.path_listbox.insert(tk.END, new_path)
+		self.select_index(self.path_listbox.size() - 1)
+		self.dirty = True
 
 	def edit_path(self):
 		"""Edits the selected path"""
-		selected = self.path_listbox.curselection()
+		index = self.get_selected_index("edit")
 
-		if not selected:
-			messagebox.showinfo("Information", "Select a path to edit")
+		if index is None:
 			return
 
-		current_path = self.path_listbox.get(selected[0])
+		new_path = self.prompt_for_path("Edit Path", self.path_listbox.get(index))
 
-		# Create an editing dialogue window
-		edit_window = tk.Toplevel(self.root)
-		edit_window.title("Edit Path")
-		edit_window.geometry("600x100")
-		edit_window.resizable(True, False)
-		edit_window.transient(self.root)
-		edit_window.grab_set()
+		if not new_path or new_path == self.path_listbox.get(index):
+			return
 
-		# Add input field and buttons
-		ttk.Label(edit_window, text="Path:").pack(side=tk.LEFT, padx=(10, 5), pady=10)
+		if self.find_duplicate(new_path, ignore_index=index) is not None:
+			messagebox.showinfo("Information", "The specified path is already added to the PATH variable")
+			return
 
-		path_var = tk.StringVar(value=current_path)
-		path_entry = ttk.Entry(edit_window, width=50, textvariable=path_var)
-		path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5), pady=10)
-
-		def browse_path():
-			new_path = filedialog.askdirectory(title="Select Directory")
-			if new_path:
-				path_var.set(new_path)
-
-		ttk.Button(edit_window, text="Browse...", command=browse_path).pack(side=tk.LEFT, padx=(0, 10), pady=10)
-
-		button_frame = ttk.Frame(edit_window)
-		button_frame.pack(fill=tk.X, padx=10, pady=(0, 10))
-
-		def save_edit():
-			new_path = path_var.get()
-			if new_path:
-				self.path_listbox.delete(selected[0])
-				self.path_listbox.insert(selected[0], new_path)
-			edit_window.destroy()
-
-		ttk.Button(button_frame, text="OK", command=save_edit).pack(side=tk.RIGHT, padx=(5, 0))
-		ttk.Button(button_frame, text="Cancel", command=edit_window.destroy).pack(side=tk.RIGHT)
+		self.path_listbox.delete(index)
+		self.path_listbox.insert(index, new_path)
+		self.select_index(index)
+		self.dirty = True
 
 	def delete_path(self):
 		"""Deletes the selected path"""
-		selected = self.path_listbox.curselection()
+		index = self.get_selected_index("delete")
 
-		if not selected:
-			messagebox.showinfo("Information", "Select a path to delete")
+		if index is None:
 			return
 
-		confirm = messagebox.askyesno("Confirmation", "Are you sure you want to delete the selected path?")
+		if not messagebox.askyesno("Confirmation", f"Are you sure you want to delete this path?\n\n{self.path_listbox.get(index)}"):
+			return
 
-		if confirm:
-			self.path_listbox.delete(selected[0])
+		self.path_listbox.delete(index)
+
+		# Keep a neighbouring row selected so several entries can be deleted in a row
+		self.select_index(min(index, self.path_listbox.size() - 1))
+		self.dirty = True
 
 	def move_path(self, direction):
 		"""Moves the selected path up or down"""
-		selected = self.path_listbox.curselection()
+		index = self.get_selected_index("move")
 
-		if not selected:
-			messagebox.showinfo("Information", "Select a path to move")
+		if index is None:
 			return
-
-		index = selected[0]
 
 		# Determine a new position
 		new_index = index + direction
@@ -262,50 +418,84 @@ class PathEditor:
 		self.path_listbox.insert(new_index, path)
 
 		# Select the path at the new position
-		self.path_listbox.selection_clear(0, tk.END)
-		self.path_listbox.selection_set(new_index)
-		self.path_listbox.see(new_index)
+		self.select_index(new_index)
+		self.dirty = True
 
 	def save_path(self):
 		"""Saves changes to the PATH variable"""
-		paths = []
-		for i in range(self.path_listbox.size()):
-			paths.append(self.path_listbox.get(i))
+		scope = self.var_type.get()
+
+		# Drop anything that would produce an empty entry
+		entries = [entry for entry in (normalize_entry(entry) for entry in self.get_entries()) if entry]
+
+		if not entries and not messagebox.askyesno(
+				"Warning",
+				"The list is empty, so saving will clear the PATH variable completely.\n\n"
+				"This can stop programs and the command line from working. Continue?"
+		):
+			return
+
+		if scope == "system":
+			if not self.warn_if_not_admin():
+				return
+
+			if not messagebox.askyesno(
+					"Confirmation",
+					f"Overwrite the system PATH variable with {len(entries)} entries?\n\n"
+					"This affects every user on this computer. Consider using \"Save PATH to File\" first."
+			):
+				return
 
 		# Join paths into a single string
-		path_value = ';'.join(paths)
+		path_value = ';'.join(entries)
 
 		try:
-			if self.var_type.get() == "user":
-				set_user_path(path_value)
-			else:
-				set_system_path(path_value)
+			set_path(scope, path_value)
+		except PermissionError:
+			messagebox.showerror(
+				"Error",
+				"Failed to save PATH variable: access denied.\n\n"
+				"Restart the program as an administrator to change the system PATH."
+			)
+			return
+		except OSError as error:
+			messagebox.showerror("Error", f"Failed to save PATH variable: {error}")
+			return
 
-			# Broadcast environment variable change
-			broadcast_environment_change()
+		self.set_entries(entries)
+		self.loaded_type = scope
+		self.dirty = False
 
-			messagebox.showinfo("Success", "PATH variable successfully updated")
-		except Exception as e:
-			messagebox.showerror("Error", f"Failed to save PATH variable: {str(e)}")
+		notified = broadcast_environment_change()
+
+		message = "PATH variable successfully updated"
+
+		if notified:
+			message += "\n\nAlready running programs keep their old PATH until they are restarted."
+		else:
+			message += "\n\nThe system could not be notified of the change, so you may need to sign out and back in."
+
+		messagebox.showinfo("Success", message)
 
 	def export_path(self):
 		"""Saves the current PATH value to a file"""
+		scope = self.var_type.get()
+
 		# Get the current date and time
 		now = datetime.datetime.now()
 		date_time_str = now.strftime("%Y-%m-%d_%H-%M-%S")
 
 		# Determine prefix based on variable type
-		if self.var_type.get() == "user":
+		if scope == "user":
 			# Get current username
-			username = os.environ.get('USERNAME', 'user')
-			prefix = username
+			prefix = os.environ.get("USERNAME", "user")
 		else:
 			prefix = "sys"
 
 		# Format default filename
 		default_filename = f"PATH_backup_{prefix}_{date_time_str}.json"
 
-		# Open save file dialog
+		# Open save file dialogue
 		filepath = filedialog.asksaveasfilename(
 			title="Save PATH to file",
 			defaultextension=".json",
@@ -317,31 +507,34 @@ class PathEditor:
 			return
 
 		try:
-			# Collect paths from the listbox
-			paths = []
-			for i in range(self.path_listbox.size()):
-				paths.append(self.path_listbox.get(i))
+			registry_value = get_path(scope)
+		except OSError:
+			registry_value = None
 
-			# Create data dictionary
+		try:
+			paths = self.get_entries()
+
 			data = {
 				"path_value": ';'.join(paths),
 				"path_entries": paths,
+				"registry_value": registry_value,
 				"backup_date": now.isoformat(),
-				"path_type": self.var_type.get(),
-				"version": "1.0"
+				"path_type": scope,
+				"version": "1.1"
 			}
 
-			# Save to JSON file
-			with open(filepath, 'w', encoding='utf-8') as f:
-				json.dump(data, f, indent=4, ensure_ascii=False)
+			with open(filepath, 'w', encoding="utf-8") as file:
+				json.dump(data, file, indent=4, ensure_ascii=False)
 
 			messagebox.showinfo("Success", f"PATH backup successfully saved to file:\n{filepath}")
-		except Exception as e:
-			messagebox.showerror("Error", f"Failed to save PATH to file: {str(e)}")
+		except OSError as error:
+			messagebox.showerror("Error", f"Failed to save PATH to file: {error}")
 
 	def import_path(self):
 		"""Loads the PATH value from a file"""
-		# Open load file dialogue
+		if not self.confirm_discard("Discard them and restore from a file?"):
+			return
+
 		filepath = filedialog.askopenfilename(
 			title="Load PATH from file",
 			filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
@@ -351,41 +544,75 @@ class PathEditor:
 			return
 
 		try:
-			# Load data from a file
-			with open(filepath, 'r', encoding='utf-8') as f:
-				data = json.load(f)
+			with open(filepath, 'r', encoding="utf-8") as file:
+				data = json.load(file)
+		except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+			messagebox.showerror("Error", f"Failed to load PATH from file: {error}")
+			return
 
-			# Check file format
-			if "path_entries" not in data:
-				raise ValueError("Invalid PATH backup file format")
+		if not isinstance(data, dict) or not isinstance(data.get("path_entries"), list):
+			messagebox.showerror("Error", "Failed to load PATH from file: invalid PATH backup file format")
+			return
 
-			# Show backup information
+		if not all(isinstance(entry, str) for entry in data["path_entries"]):
+			messagebox.showerror("Error", "Failed to load PATH from file: \"path_entries\" must only contain text")
+			return
+
+		entries = []
+		skipped = 0
+
+		for entry in data["path_entries"]:
+			entry = normalize_entry(entry)
+
+			if describe_invalid_entry(entry) is None:
+				entries.append(entry)
+			else:
+				skipped += 1
+
+		try:
 			backup_date = datetime.datetime.fromisoformat(data["backup_date"]).strftime("%d.%m.%Y %H:%M:%S")
-			path_type = "User" if data.get("path_type") == "user" else "System"
+		except (KeyError, TypeError, ValueError):
+			backup_date = "unknown"
 
-			confirm_msg = f"Backup creation date: {backup_date}\nPATH type: {path_type}\n\nRestore this PATH copy?"
-			confirm = messagebox.askyesno("Restoration Confirmation", confirm_msg)
+		path_type = data.get("path_type") if data.get("path_type") in PATH_SCOPES else None
+		path_type_label = {"user": "User", "system": "System", None: "not specified"}[path_type]
 
-			if not confirm:
-				return
+		confirm_msg = (
+			f"Backup creation date: {backup_date}\n"
+			f"PATH type: {path_type_label}\n"
+			f"Entries: {len(entries)}\n"
+		)
 
-			# Set PATH type
-			if "path_type" in data:
-				self.var_type.set(data["path_type"])
+		if skipped:
+			confirm_msg += f"Skipped invalid entries: {skipped}\n"
 
-			# Clear the current list
-			self.path_listbox.delete(0, tk.END)
+		confirm_msg += "\nRestore this PATH copy?"
 
-			# Add paths from a file
-			for path in data["path_entries"]:
-				self.path_listbox.insert(tk.END, path)
+		if not messagebox.askyesno("Restoration Confirmation", confirm_msg):
+			return
 
-			messagebox.showinfo("Success", "PATH backup successfully loaded from file")
-		except Exception as e:
-			messagebox.showerror("Error", f"Failed to load PATH from file: {str(e)}")
+		# Set PATH type, note that assigning the variable does not fire the radio button command, so the list loaded below is not overwritten
+		if path_type:
+			self.var_type.set(path_type)
+			self.loaded_type = path_type
+
+		self.set_entries(entries)
+		self.select_index(0)
+		self.dirty = True
+
+		if self.var_type.get() == "system":
+			self.warn_if_not_admin()
+
+		messagebox.showinfo("Success", "PATH backup loaded from file.\n\nClick \"Save\" to write it to the registry.")
+
+	def close(self):
+		if self.confirm_discard("Close without saving?"):
+			self.root.destroy()
 
 
 if __name__ == "__main__":
+	enable_dpi_awareness()
+
 	root = tk.Tk()
 	app = PathEditor(root)
 	root.mainloop()
