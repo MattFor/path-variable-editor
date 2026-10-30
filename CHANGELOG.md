@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.0.0] - 08:28 CEST 30-10-2026
 
 ### Added
 
