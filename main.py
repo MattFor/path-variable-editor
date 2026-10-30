@@ -7,13 +7,15 @@ This software is provided under a **Proprietary License**.
 Please refer to the `LICENSE` file in this repository for the full terms.
 """
 
-import os
-import sys
-import json
+import contextlib
 import ctypes
 import datetime
+import json
+import os
+import sys
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
+from tkinter import filedialog, messagebox, ttk
+from typing import Optional
 
 if sys.platform != "win32":
 	raise SystemExit(
@@ -26,7 +28,7 @@ from ctypes import wintypes
 
 PATH_SCOPES = {
 	"user": (winreg.HKEY_CURRENT_USER, "Environment"),
-	"system": (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+	"system": (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
 }
 
 
@@ -44,10 +46,8 @@ def enable_dpi_awareness():
 		ctypes.windll.shcore.SetProcessDpiAwareness(1)
 	except (AttributeError, OSError):
 		# shcore.dll only exists from Windows 8.1 onwards
-		try:
+		with contextlib.suppress(AttributeError, OSError):
 			ctypes.windll.user32.SetProcessDPIAware()
-		except (AttributeError, OSError):
-			pass
 
 
 def get_path(scope):
@@ -56,10 +56,14 @@ def get_path(scope):
 
 	with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as key:
 		try:
-			value, _ = winreg.QueryValueEx(key, "Path")
-			return value
+			value, value_type = winreg.QueryValueEx(key, "Path")
 		except FileNotFoundError:
 			return ""
+
+	if not isinstance(value, str):
+		raise OSError(f"Path is stored as registry type {value_type}, not as text, so it cannot be edited here")
+
+	return value
 
 
 def set_path(scope, path_value):
@@ -82,16 +86,22 @@ def broadcast_environment_change():
 
 		# Without argtypes, ctypes would pass the window handle as a 32 bit int
 		send_message_timeout.argtypes = (
-			wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPCWSTR,
-			wintypes.UINT, wintypes.UINT, ctypes.POINTER(wintypes.DWORD)
+			wintypes.HWND,
+			wintypes.UINT,
+			wintypes.WPARAM,
+			wintypes.LPCWSTR,
+			wintypes.UINT,
+			wintypes.UINT,
+			ctypes.POINTER(ctypes.c_size_t),
 		)
 		send_message_timeout.restype = wintypes.LPARAM
 
-		result = wintypes.DWORD()
-		return bool(send_message_timeout(
-			HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment",
-			SMTO_ABORTIFHUNG, 5000, ctypes.byref(result)
-		))
+		result = ctypes.c_size_t()
+		return bool(
+			send_message_timeout(
+				HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment", SMTO_ABORTIFHUNG, 5000, ctypes.byref(result)
+			)
+		)
 	except (AttributeError, OSError):
 		return False
 
@@ -105,6 +115,18 @@ def normalize_entry(entry):
 def canonical_entry(entry):
 	"""Builds a comparison key for a PATH entry, since Windows paths are case-insensitive"""
 	return normalize_entry(entry).rstrip('\\').casefold()
+
+
+def split_path(path_value):
+	"""Splits a raw PATH value into entries, dropping the empty pieces"""
+	return [entry for entry in (normalize_entry(part) for part in path_value.split(';')) if entry]
+
+
+def valid_entries(raw_entries):
+	"""Normalizes entries and drops the invalid ones, returns (entries, number skipped)"""
+	entries = [normalize_entry(raw) for raw in raw_entries]
+	valid = [entry for entry in entries if describe_invalid_entry(entry) is None]
+	return valid, len(entries) - len(valid)
 
 
 def describe_invalid_entry(entry):
@@ -131,6 +153,8 @@ class PathEditor:
 
 		# Tracks whether the list differs from what is stored in the registry
 		self.dirty = False
+		# (scope, raw registry value) as last loaded or saved, to notice changes made by other programs
+		self.loaded = ("user", None)
 
 		selector_frame = ttk.Frame(root, padding="10")
 		selector_frame.pack(fill=tk.X)
@@ -141,8 +165,12 @@ class PathEditor:
 		# The scope that is currently loaded, kept so a cancelled switch can be undone
 		self.loaded_type = "user"
 
-		ttk.Radiobutton(selector_frame, text="User", variable=self.var_type, value="user", command=self.change_type).pack(side=tk.LEFT, padx=(0, 10))
-		ttk.Radiobutton(selector_frame, text="System", variable=self.var_type, value="system", command=self.change_type).pack(side=tk.LEFT)
+		ttk.Radiobutton(
+			selector_frame, text="User", variable=self.var_type, value="user", command=self.change_type
+		).pack(side=tk.LEFT, padx=(0, 10))
+		ttk.Radiobutton(
+			selector_frame, text="System", variable=self.var_type, value="system", command=self.change_type
+		).pack(side=tk.LEFT)
 
 		main_frame = ttk.Frame(root, padding="10")
 		main_frame.pack(fill=tk.BOTH, expand=True)
@@ -159,7 +187,7 @@ class PathEditor:
 		# exportselection=False keeps the highlighted row selected when an entry field takes focus
 		self.path_listbox = tk.Listbox(list_frame, selectmode=tk.SINGLE, font=("Consolas", 10), exportselection=False)
 		self.path_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-		self.path_listbox.bind("<Double-Button-1>", lambda event: self.edit_path())
+		self.path_listbox.bind("<Double-Button-1>", lambda _event: self.edit_path())
 
 		self.path_listbox.config(yscrollcommand=scrollbar.set)
 		scrollbar.config(command=self.path_listbox.yview)
@@ -236,7 +264,7 @@ class PathEditor:
 		return messagebox.askyesno(
 			"Administrator Privileges Required",
 			"The program is running without administrator privileges, so changes to the system PATH cannot be saved.\n\n"
-			"Continue anyway?"
+			"Continue anyway?",
 		)
 
 	def confirm_discard(self, question):
@@ -272,12 +300,13 @@ class PathEditor:
 		try:
 			path_value = get_path(scope)
 		except OSError as error:
+			self.loaded = (scope, None)
 			self.set_entries([])
 			messagebox.showerror("Error", f"Failed to load PATH variable: {error}")
 			return
 
-		# Split the PATH string into individual paths, dropping the empty pieces
-		self.set_entries([entry for entry in (normalize_entry(part) for part in path_value.split(';')) if entry])
+		self.loaded = (scope, path_value)
+		self.set_entries(split_path(path_value))
 
 	def prompt_for_path(self, title, initial=""):
 		"""Shows a modal dialogue for typing or browsing to a PATH entry, returns the entry or None"""
@@ -286,7 +315,7 @@ class PathEditor:
 		dialog.transient(self.root)
 		dialog.resizable(True, False)
 
-		chosen = {"value": None}
+		chosen: dict[str, Optional[str]] = {"value": None}
 
 		body = ttk.Frame(dialog, padding="10")
 		body.pack(fill=tk.BOTH, expand=True)
@@ -306,15 +335,13 @@ class PathEditor:
 		ttk.Button(body, text="Browse...", command=browse_path).grid(row=0, column=2, padx=(5, 0))
 
 		ttk.Label(
-			body,
-			text="Variable references such as %JAVA_HOME%\\bin are kept as written.",
-			foreground="grey"
+			body, text="Variable references such as %JAVA_HOME%\\bin are kept as written.", foreground="grey"
 		).grid(row=1, column=0, columnspan=3, sticky=tk.W, pady=(5, 0))
 
 		button_frame = ttk.Frame(body)
 		button_frame.grid(row=2, column=0, columnspan=3, sticky=tk.E, pady=(10, 0))
 
-		def confirm(event=None):
+		def confirm(_event=None):
 			value = normalize_entry(path_var.get())
 			problem = describe_invalid_entry(value)
 
@@ -329,7 +356,7 @@ class PathEditor:
 		ttk.Button(button_frame, text="Cancel", command=dialog.destroy).pack(side=tk.RIGHT)
 
 		dialog.bind("<Return>", confirm)
-		dialog.bind("<Escape>", lambda event: dialog.destroy())
+		dialog.bind("<Escape>", lambda _event: dialog.destroy())
 
 		path_entry.focus_set()
 		path_entry.selection_range(0, tk.END)
@@ -387,7 +414,9 @@ class PathEditor:
 		if index is None:
 			return
 
-		if not messagebox.askyesno("Confirmation", f"Are you sure you want to delete this path?\n\n{self.path_listbox.get(index)}"):
+		if not messagebox.askyesno(
+			"Confirmation", f"Are you sure you want to delete this path?\n\n{self.path_listbox.get(index)}"
+		):
 			return
 
 		self.path_listbox.delete(index)
@@ -429,9 +458,9 @@ class PathEditor:
 		entries = [entry for entry in (normalize_entry(entry) for entry in self.get_entries()) if entry]
 
 		if not entries and not messagebox.askyesno(
-				"Warning",
-				"The list is empty, so saving will clear the PATH variable completely.\n\n"
-				"This can stop programs and the command line from working. Continue?"
+			"Warning",
+			"The list is empty, so saving will clear the PATH variable completely.\n\n"
+			"This can stop programs and the command line from working. Continue?",
 		):
 			return
 
@@ -440,9 +469,24 @@ class PathEditor:
 				return
 
 			if not messagebox.askyesno(
-					"Confirmation",
-					f"Overwrite the system PATH variable with {len(entries)} entries?\n\n"
-					"This affects every user on this computer. Consider using \"Save PATH to File\" first."
+				"Confirmation",
+				f"Overwrite the system PATH variable with {len(entries)} entries?\n\n"
+				"This affects every user on this computer. Consider using \"Save PATH to File\" first.",
+			):
+				return
+
+		loaded_scope, loaded_value = self.loaded
+
+		if loaded_scope == scope and loaded_value is not None:
+			try:
+				changed = get_path(scope) != loaded_value
+			except OSError:
+				changed = False
+
+			if changed and not messagebox.askyesno(
+				"PATH Changed",
+				"Another program changed this PATH variable after it was loaded, and saving replaces its changes too.\n\n"
+				"Save anyway?",
 			):
 				return
 
@@ -455,7 +499,7 @@ class PathEditor:
 			messagebox.showerror(
 				"Error",
 				"Failed to save PATH variable: access denied.\n\n"
-				"Restart the program as an administrator to change the system PATH."
+				"Restart the program as an administrator to change the system PATH.",
 			)
 			return
 		except OSError as error:
@@ -464,6 +508,7 @@ class PathEditor:
 
 		self.set_entries(entries)
 		self.loaded_type = scope
+		self.loaded = (scope, path_value)
 		self.dirty = False
 
 		notified = broadcast_environment_change()
@@ -485,12 +530,8 @@ class PathEditor:
 		now = datetime.datetime.now()
 		date_time_str = now.strftime("%Y-%m-%d_%H-%M-%S")
 
-		# Determine prefix based on variable type
-		if scope == "user":
-			# Get current username
-			prefix = os.environ.get("USERNAME", "user")
-		else:
-			prefix = "sys"
+		# Determine prefix based on variable type: the username for the User PATH
+		prefix = os.environ.get("USERNAME", "user") if scope == "user" else "sys"
 
 		# Format default filename
 		default_filename = f"PATH_backup_{prefix}_{date_time_str}.json"
@@ -500,7 +541,7 @@ class PathEditor:
 			title="Save PATH to file",
 			defaultextension=".json",
 			initialfile=default_filename,
-			filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
+			filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
 		)
 
 		if not filepath:
@@ -520,7 +561,7 @@ class PathEditor:
 				"registry_value": registry_value,
 				"backup_date": now.isoformat(),
 				"path_type": scope,
-				"version": "1.1"
+				"version": "1.1",
 			}
 
 			with open(filepath, 'w', encoding="utf-8") as file:
@@ -536,15 +577,14 @@ class PathEditor:
 			return
 
 		filepath = filedialog.askopenfilename(
-			title="Load PATH from file",
-			filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
+			title="Load PATH from file", filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
 		)
 
 		if not filepath:
 			return
 
 		try:
-			with open(filepath, 'r', encoding="utf-8") as file:
+			with open(filepath, encoding="utf-8-sig") as file:
 				data = json.load(file)
 		except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
 			messagebox.showerror("Error", f"Failed to load PATH from file: {error}")
@@ -558,16 +598,28 @@ class PathEditor:
 			messagebox.showerror("Error", "Failed to load PATH from file: \"path_entries\" must only contain text")
 			return
 
-		entries = []
-		skipped = 0
+		entries, skipped = valid_entries(data["path_entries"])
 
-		for entry in data["path_entries"]:
-			entry = normalize_entry(entry)
+		# Saved with unsaved edits on screen: the registry value of that moment can be restored instead
+		registry_value = data.get("registry_value")
 
-			if describe_invalid_entry(entry) is None:
-				entries.append(entry)
-			else:
-				skipped += 1
+		if isinstance(registry_value, str):
+			original, original_skipped = valid_entries(split_path(registry_value))
+
+			if original != entries:
+				choice = messagebox.askyesnocancel(
+					"Backup with Unsaved Changes",
+					"This backup was saved while the list had changes that were not saved to the registry.\n\n"
+					"Yes: restore the list as it was shown\n"
+					"No: restore the PATH as it was in the registry\n"
+					"Cancel: restore nothing",
+				)
+
+				if choice is None:
+					return
+
+				if not choice:
+					entries, skipped = original, original_skipped
 
 		try:
 			backup_date = datetime.datetime.fromisoformat(data["backup_date"]).strftime("%d.%m.%Y %H:%M:%S")
@@ -577,11 +629,7 @@ class PathEditor:
 		path_type = data.get("path_type") if data.get("path_type") in PATH_SCOPES else None
 		path_type_label = {"user": "User", "system": "System", None: "not specified"}[path_type]
 
-		confirm_msg = (
-			f"Backup creation date: {backup_date}\n"
-			f"PATH type: {path_type_label}\n"
-			f"Entries: {len(entries)}\n"
-		)
+		confirm_msg = f"Backup creation date: {backup_date}\nPATH type: {path_type_label}\nEntries: {len(entries)}\n"
 
 		if skipped:
 			confirm_msg += f"Skipped invalid entries: {skipped}\n"

@@ -1,0 +1,29 @@
+# Changelog
+
+## [Unreleased]
+
+### Added
+
+- Releases include a ready-to-run `pathedit.exe` again, built by CI.
+- Saving asks first when another program changed the PATH after it was loaded, instead of silently replacing that
+  change.
+- Restoring a backup that was saved with unsaved edits asks whether to restore the edited list or the PATH as it was in
+  the registry.
+
+### Fixed
+
+- The change broadcast after saving gave Windows a 4-byte result buffer where it writes 8 bytes on 64-bit systems.
+- A PATH stored as a non-text registry value is reported instead of crashing the editor.
+- Backup files saved with a UTF-8 byte order mark (Notepad does this) now load.
+
+## [2.0.0] - 01:20 CEST 18-08-2026
+
+2026 upgrade
+
+## [1.0.0] - 20:46 CEST 15-05-2025
+
+Here's a PyInstaller exe ready to use.
+
+[3.0.0]: https://github.com/MattFor/lexiglance/releases/tag/v3.0.0
+[2.0.0]: https://github.com/MattFor/lexiglance/releases/tag/v2.0.0
+[1.0.0]: https://github.com/MattFor/lexiglance/releases/tag/v1.0.0
