@@ -30,7 +30,7 @@ Keep getting this error? I'm here to fix that!
 - Python 3.7 or higher (with Tkinter included).
 - Windows operating system.
 
-## Installation
+## Install
 
 The [latest release](https://github.com/MattFor/path-variable-editor/releases/latest) has a ready-to-run
 `pathedit.exe`. To run the script instead:
@@ -60,7 +60,7 @@ The [latest release](https://github.com/MattFor/path-variable-editor/releases/la
 
 1. Open your terminal.
 2. Navigate to the directory that has `main.py`.
-3. If you created a virtual environment, activate it (see Installation steps).
+3. If you created a virtual environment, activate it (see Install steps).
 4. Run the script using your Python interpreter:
 
    ```bash
@@ -94,11 +94,4 @@ PATH until they are restarted, even though the change is broadcast to the system
 
 ## License
 
-This software is provided under a **Proprietary License**.
-
-You are not permitted to distribute, modify, or create derivative works of this Software, in whole or in part, without
-express written permission from the copyright holder, MattFor.
-
-Please refer to the `LICENSE` file in this repository for the full terms. ;)
-
-By [MattFor](https://github.com/MattFor).
+Proprietary, all rights reserved, see [LICENSE](LICENSE). By [MattFor](https://github.com/MattFor).
