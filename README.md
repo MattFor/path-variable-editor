@@ -8,6 +8,8 @@ A simple Python-based GUI tool for managing your Windows PATH environment variab
 add, edit, delete, and reorder individual entries in both the User and System PATH variables, with an inbuilt ability to
 handle >2047 character PATHs.
 
+![The editor on Windows 11 with the System PATH open: one entry selected, and %SystemRoot% references kept as written](docs/images/editor.png)
+
 **Created by:** MattFor - mattfor@relaxy.xyz
 
 Keep getting this error? I'm here to fix that!
