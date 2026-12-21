@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- The release page has `pathedit.exe` again. 3.0.0 had no release page, so its download was missing.
+- The version links in this changelog open the releases of this project.
+
 ## [3.0.0] - 08:28 CEST 30-10-2026
 
 ### Added
@@ -24,6 +31,6 @@
 
 Here's a PyInstaller exe ready to use.
 
-[3.0.0]: https://github.com/MattFor/lexiglance/releases/tag/v3.0.0
-[2.0.0]: https://github.com/MattFor/lexiglance/releases/tag/v2.0.0
-[1.0.0]: https://github.com/MattFor/lexiglance/releases/tag/v1.0.0
+[3.0.0]: https://github.com/MattFor/path-variable-editor/releases/tag/v3.0.0
+[2.0.0]: https://github.com/MattFor/path-variable-editor/releases/tag/v2.0.0
+[1.0.0]: https://github.com/MattFor/path-variable-editor/releases/tag/Release
