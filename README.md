@@ -3,6 +3,9 @@
 [![CI](https://github.com/MattFor/path-variable-editor/actions/workflows/ci.yml/badge.svg)](https://github.com/MattFor/path-variable-editor/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/MattFor/path-variable-editor)](https://github.com/MattFor/path-variable-editor/releases/latest)
 [![License: Proprietary](https://img.shields.io/badge/license-proprietary-lightgrey.svg)](LICENSE)
+![|](https://img.shields.io/badge/-6e7681?style=flat)
+[![Discord](https://img.shields.io/badge/Discord-5865F2?logo=discord&logoColor=white)](https://discord.gg/T2yNra8A9x)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/mattfor)
 
 A simple Python-based GUI tool for managing your Windows PATH environment variable with a friendly way to view,
 add, edit, delete, and reorder individual entries in both the User and System PATH variables, with an inbuilt ability to
