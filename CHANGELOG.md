@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The licence is MIT. Until 3.0.0, all rights were reserved.
+
 ### Fixed
 
 - The release page has `pathedit.exe` again. 3.0.0 had no release page, so its download was missing.

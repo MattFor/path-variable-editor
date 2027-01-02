@@ -1,10 +1,7 @@
 """
 Created by MattFor on 15/05/2025
 
-Copyright © 2026 by MattFor.
-
-This software is provided under a **Proprietary License**.
-Please refer to the `LICENSE` file in this repository for the full terms.
+Copyright (c) 2026 MattFor. MIT, see the `LICENSE` file.
 """
 
 import contextlib
